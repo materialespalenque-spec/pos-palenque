@@ -1,5 +1,8 @@
 // Fuente única del formato de ticket — usado por Caja, Ventas, Clientes y Entregas.
 // Cualquier ajuste al formato del ticket se hace aquí UNA sola vez y aplica en todos lados.
+// También concentra el formato térmico (negro puro, letra gruesa, logo en blanco y negro) que usan
+// las cotizaciones en ticket y los comprobantes de Clientes.
+import { LOGO_TICKET } from './logoTicket'
 
 const fmt2 = n => new Intl.NumberFormat('es-MX', { minimumFractionDigits: 2 }).format(n || 0)
 const fmtMoney = n => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(n || 0)
@@ -13,8 +16,79 @@ export const METODOS_LABEL = {
   saldo_a_favor: 'Saldo a favor',
 }
 
+
+// ───────────────────────── Formato térmico ─────────────────────────
+// Las impresoras térmicas solo imprimen negro o nada. Los grises (#888, #ccc) salen tenues o
+// punteados, y las líneas de 1px se pierden. Por eso: todo en negro, letra gruesa, líneas de 2px.
+export const CSS_TERMICO = `
+  @page { margin: 0 }
+  * { box-sizing: border-box; color: #000 !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  html, body { margin: 0; background: #fff; }
+  body { font-family: 'Courier New', Consolas, monospace; font-size: 13px; font-weight: 700; line-height: 1.25;
+         width: 100%; max-width: 80mm; margin: 0 auto; padding: 3mm 4mm 8mm; }
+  hr { border: none; border-top: 2px dashed #000; margin: 7px 0; }
+  .center { text-align: center } .bold { font-weight: 900 } .total { font-size: 16px }
+  .fila { display: flex; justify-content: space-between; gap: 8px }
+  .item { margin-top: 6px; padding-bottom: 6px; border-bottom: 0 }
+  .item:first-child { margin-top: 0 }
+  .logo { display: block; margin: 0 auto 3px; width: 62%; max-width: 46mm; height: auto; image-rendering: -webkit-optimize-contrast }
+  table { width: 100%; border-collapse: collapse } th { border-bottom: 2px solid #000 !important }
+  .mut { font-size: 12px }
+  [style*="font-size:10px"], [style*="font-size:11px"] { font-size: 12px !important }
+`
+
+const AUTO_IMPRIMIR = `<script>
+  (function(){var hecho=false;function go(){if(hecho)return;hecho=true;setTimeout(function(){window.focus();window.print()},150)}
+  window.onload=function(){var p=[];Array.prototype.forEach.call(document.images,function(m){if(!m.complete)p.push(new Promise(function(r){m.onload=m.onerror=r}))});
+  Promise.all(p).then(go)};setTimeout(go,1500)})()
+</script>`
+
+/** Encabezado con logo B/N. Si se pasa `titulo` lo pone debajo (ej. "Comprobante de Abono"). */
+export function encabezadoTicket(sucursalLinea = 'Palenque, Chiapas', extra = '') {
+  return `<div class="center">
+    <img class="logo" src="${LOGO_TICKET}" alt="MATERIALES PALENQUE">
+    <div>${sucursalLinea}</div>
+    ${extra}
+  </div>`
+}
+
+/** Toma cualquier HTML de ticket "viejo" (de Clientes) y lo vuelve térmico: CSS en negro + logo + impresión automática. */
+export function aTermico(html) {
+  let h = String(html)
+  // quita los colores grises en línea (color:#888, color:#555, etc.)
+  h = h.replace(/color:\s*#[0-9a-fA-F]{3,6}\s*;?/g, '')
+  // reemplaza el nombre del negocio en texto por el logo
+  h = h.replace(/<div class="bold" style="font-size:14px">MATERIALES PALENQUE<\/div>/,
+    `<img class="logo" src="${LOGO_TICKET}" alt="MATERIALES PALENQUE">`)
+  const inyecta = `<style>${CSS_TERMICO}</style>`
+  h = /<\/head>/i.test(h) ? h.replace(/<\/head>/i, inyecta + '</head>') : inyecta + h
+  h = /<\/body>/i.test(h) ? h.replace(/<\/body>/i, AUTO_IMPRIMIR + '</body>') : h + AUTO_IMPRIMIR
+  return h
+}
+
 /**
- * Genera el HTML completo del ticket.
+ * Abre la ventana de impresión de un ticket térmico. Devuelve un objeto con la misma forma que `window`
+ * (document.write / document.close / print) para que el código viejo de Clientes siga igual: al cerrar
+ * el documento se convierte a formato térmico y se imprime solo cuando el logo ya cargó.
+ */
+export function abrirVentanaTicket(ancho = 420, alto = 650) {
+  const w = window.open('', '_blank', `width=${ancho},height=${alto}`)
+  if (!w) {
+    alert('El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio e intenta de nuevo.')
+    return { document: { write() {}, close() {} }, print() {} }
+  }
+  const buf = []
+  return {
+    document: {
+      write: h => { buf.push(h) },
+      close: () => { w.document.write(aTermico(buf.join(''))); w.document.close() },
+    },
+    print: () => {},
+  }
+}
+
+/**
+ * Genera el HTML completo del ticket de venta.
  * datos: {
  *   folio, fecha (string ya formateado), cliente: {nombre, rfc}, contacto: {nombre, telefono, colonia, direccion},
  *   items: [{ nombre, cantidad, precioUnitario, subtotal, notaExtra? }],
@@ -30,7 +104,7 @@ export function generarTicketHTML(datos) {
     pagos = [], cambio = 0, extraHtml = '', notaPie = '¡Gracias por su compra!',
   } = datos
 
-  return `
+  return aTermico(`
     <html><head><title>Ticket ${folio}</title>
     <style>
       body{font-family:monospace;font-size:12px;max-width:320px;margin:0 auto;padding:1rem}
@@ -43,7 +117,7 @@ export function generarTicketHTML(datos) {
     <div class="center">
       <div class="bold" style="font-size:14px">MATERIALES PALENQUE</div>
       <div>${datos.sucursalLinea || 'Palenque, Chiapas'}</div>
-      <div style="font-size:11px;color:#888">${fecha}</div>
+      <div style="font-size:12px">${fecha}</div>
     </div>
     <hr>
     <div>Folio: <strong>${folio}</strong></div>
@@ -85,9 +159,9 @@ export function generarTicketHTML(datos) {
     ${cambio > 0 ? `<div class="fila" style="margin-top:4px"><span>Cambio</span><span>${fmtMoney(cambio)}</span></div>` : ''}
     ${extraHtml}
     <hr>
-    <div class="center" style="color:#888;font-size:11px">${notaPie}</div>
+    <div class="center" style="font-size:12px">${notaPie}</div>
     </body></html>
-  `
+  `)
 }
 
 /** Abre una ventana nueva, escribe el ticket y manda a imprimir. Nunca truena la pantalla si el navegador bloquea la ventana. */
@@ -99,9 +173,8 @@ export function imprimirTicket(datos, opciones = {}) {
       if (!silencioso) alert('El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio e intenta de nuevo.')
       return
     }
-    w.document.write(generarTicketHTML(datos))
+    w.document.write(generarTicketHTML(datos))   // ya trae el script que imprime cuando el logo cargó
     w.document.close()
-    w.print()
   } catch (err) {
     console.error('Error al imprimir el ticket:', err)
     if (!silencioso) alert('No se pudo abrir el ticket para imprimir. Intenta de nuevo.')

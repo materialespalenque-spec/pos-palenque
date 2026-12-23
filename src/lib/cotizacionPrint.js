@@ -1,5 +1,6 @@
 // Formatos impresos de Cotización: carta (profesional) y ticket térmico (informal, como los tickets de venta).
 // Recibe el objeto que arma prepararImpresion() en lib/cotizaciones.js
+import { CSS_TERMICO, aTermico } from './ticket'
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]))
 const money = n => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN' }).format(n || 0)
@@ -141,18 +142,10 @@ export function generarTermicoHTML(d) {
   const s = d.enc?.sucursal || {}
   const lineaDir = [s.direccion, s.colonia && `Col. ${s.colonia}`].filter(Boolean).join(', ')
   const nota = notaDescuento(d)
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Cotización ${esc(d.folio)}</title>
-<style>
-  @page { margin: 4mm; }
-  body{font-family:monospace;font-size:12px;max-width:320px;margin:0 auto;padding:1rem}
-  hr{border:none;border-top:1px dashed #999;margin:8px 0}
-  .center{text-align:center}.bold{font-weight:700}.total{font-size:14px}
-  .item{margin-top:7px;padding-bottom:7px;border-bottom:1px dotted #ddd}
-  .fila{display:flex;justify-content:space-between;gap:8px}
-  .mut{color:#666;font-size:11px}
-</style></head><body>
+  return aTermico(`<!doctype html><html><head><meta charset="utf-8"><title>Cotización ${esc(d.folio)}</title>
+<style>${CSS_TERMICO}</style></head><body>
   <div class="center">
-    <div class="bold" style="font-size:14px">${esc((d.enc?.nombre || 'MATERIALES PALENQUE').toUpperCase())}</div>
+    <div class="bold" style="font-size:14px">MATERIALES PALENQUE</div>
     ${lineaDir ? `<div class="mut">${esc(lineaDir)}</div>` : ''}
     ${s.telefono ? `<div class="mut">Tel. ${esc(s.telefono)}</div>` : ''}
     <div class="bold" style="margin-top:6px;letter-spacing:2px">COTIZACIÓN</div>
@@ -167,7 +160,7 @@ export function generarTermicoHTML(d) {
   <hr>
   ${d.items.map(it => `<div class="item">
     <div style="font-weight:600">${esc(it.nombre)}</div>
-    <div class="fila mut"><span>${qty(it.cantidad)}${it.unidad ? ' ' + esc(it.unidad) : ''} x ${num2(it.precio)}</span><span style="font-weight:600;color:#000">${num2(it.importe)}</span></div>
+    <div class="fila mut"><span>${qty(it.cantidad)}${it.unidad ? ' ' + esc(it.unidad) : ''} x ${num2(it.precio)}</span><span style="font-weight:700">${num2(it.importe)}</span></div>
   </div>`).join('')}
   <hr>
   <div class="fila bold total"><span>TOTAL</span><span>${money(d.total)}</span></div>
@@ -178,8 +171,7 @@ export function generarTermicoHTML(d) {
     ${d.condiciones.map(c => `<div>${esc(c)}</div>`).join('')}
     ${d.vendedor ? `<div style="margin-top:4px">Le atendió: ${esc(d.vendedor)}</div>` : ''}
   </div>
-  ${AUTO_IMPRIMIR}
-</body></html>`
+</body></html>`)
 }
 
 /** tipo: 'carta' | 'termico'. Nunca truena la pantalla si el navegador bloquea la ventana. */

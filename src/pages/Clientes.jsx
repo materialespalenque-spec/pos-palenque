@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
-import { imprimirTicket } from '../lib/ticket'
+import { imprimirTicket, abrirVentanaTicket } from '../lib/ticket'
 
 const fmt = n => new Intl.NumberFormat('es-MX', {
   style: 'currency', currency: 'MXN'
@@ -395,7 +395,7 @@ function DetalleCliente({ cliente: clienteInicial, negocioId, contexto = 'todos'
 
   const imprimirAbono = (abono, saldoOverride) => {
     const saldoMostrar = saldoOverride !== undefined && saldoOverride !== null ? saldoOverride : cliente.saldo
-    const w = window.open('', '_blank', 'width=380,height=500')
+    const w = abrirVentanaTicket()
     w.document.write(`
       <html><head><title>Abono ${cliente.nombre}</title>
       <style>body{font-family:monospace;font-size:12px;max-width:320px;margin:0 auto;padding:1rem}
@@ -430,7 +430,7 @@ function DetalleCliente({ cliente: clienteInicial, negocioId, contexto = 'todos'
       : verHistorialCredito ? filasCredito : (ultimoCicloCredito ? ultimoCicloCredito.movimientos : [])
     const ciclosCerrados = hayFiltroFechas ? 0 : (verHistorialCredito ? 0 : ciclosAnterioresCredito.length)
 
-    const w = window.open('', '_blank', 'width=420,height=650')
+    const w = abrirVentanaTicket()
     w.document.write(`
       <html><head><title>Estado de cuenta — ${cliente.nombre}</title>
       <style>body{font-family:monospace;font-size:12px;max-width:360px;margin:0 auto;padding:1rem}
@@ -487,7 +487,7 @@ function DetalleCliente({ cliente: clienteInicial, negocioId, contexto = 'todos'
     const totalAbonado = abonosCiclo.reduce((s, m) => s + m.monto, 0)
     const saldoFinal = ciclo.movimientos[ciclo.movimientos.length - 1].saldoCorrido
 
-    const w = window.open('', '_blank', 'width=420,height=650')
+    const w = abrirVentanaTicket()
     w.document.write(`
       <html><head><title>Reporte de ciclo de crédito — ${cliente.nombre}</title>
       <style>body{font-family:monospace;font-size:12px;max-width:360px;margin:0 auto;padding:1rem}
@@ -533,7 +533,7 @@ function DetalleCliente({ cliente: clienteInicial, negocioId, contexto = 'todos'
 
   const imprimirAnticipo = (anticipo, saldoOverride) => {
     const saldoMostrar = saldoOverride !== undefined && saldoOverride !== null ? saldoOverride : cliente.saldo_a_favor
-    const w = window.open('', '_blank', 'width=380,height=500')
+    const w = abrirVentanaTicket()
     w.document.write(`
       <html><head><title>Anticipo ${cliente.nombre}</title>
       <style>body{font-family:monospace;font-size:12px;max-width:320px;margin:0 auto;padding:1rem}
@@ -578,7 +578,7 @@ function DetalleCliente({ cliente: clienteInicial, negocioId, contexto = 'todos'
     const totalUsado = usosCiclo.reduce((s, m) => s + m.monto, 0)
     const saldoFinal = ciclo.movimientos[ciclo.movimientos.length - 1].saldoCorrido
 
-    const w = window.open('', '_blank', 'width=420,height=650')
+    const w = abrirVentanaTicket()
     w.document.write(`
       <html><head><title>Reporte de ciclo — ${cliente.nombre}</title>
       <style>body{font-family:monospace;font-size:12px;max-width:360px;margin:0 auto;padding:1rem}
@@ -629,7 +629,7 @@ function DetalleCliente({ cliente: clienteInicial, negocioId, contexto = 'todos'
       : verHistorialSaldoFavor ? filasSaldoFavor : (ultimoCiclo ? ultimoCiclo.movimientos : [])
     const ciclosCerrados = hayFiltroFechas ? 0 : (verHistorialSaldoFavor ? 0 : ciclosAnteriores.length)
 
-    const w = window.open('', '_blank', 'width=420,height=650')
+    const w = abrirVentanaTicket()
     w.document.write(`
       <html><head><title>Estado de saldo a favor — ${cliente.nombre}</title>
       <style>body{font-family:monospace;font-size:12px;max-width:360px;margin:0 auto;padding:1rem}
