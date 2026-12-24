@@ -110,7 +110,8 @@ export default function Layout({ sesion, pagina, setPagina, children }) {
 
       {/* Contenido principal */}
       <main style={{ flex: 1, background: '#f5f5f5', overflow: 'auto', minWidth: 0 }}>
-        {/* Header móvil */}
+        {/* Encabezado y menú desplegable: en Caja se ocultan para dar espacio (el nombre y la sucursal están en el panel lateral) */}
+        {pagina !== 'caja' && (<>
         <div style={{
           background: '#1a1a2e',
           color: 'white',
@@ -156,6 +157,8 @@ export default function Layout({ sesion, pagina, setPagina, children }) {
             ))}
           </div>
         )}
+
+        </>)}
 
       {/* Página activa */}
       <div style={{ padding: pagina === 'caja' ? '0.75rem' : '1.5rem' }}>

@@ -129,6 +129,7 @@ export default function Caja() {
   const [mostrarCobro, setMostrarCobro]       = useState(false)
   const [verDatos, setVerDatos]               = useState(false)
   const cobroRef = useRef(null)
+  const [confirmarLimpiar, setConfirmarLimpiar] = useState(false)
   const [error, setError]                     = useState(null)
   const inputRef  = useRef(null)
   const cantRefs  = useRef({})
@@ -439,6 +440,7 @@ useEffect(() => {
       }
       if (mostrarCobro) return                     // con la ventana abierta no se mueve el carrito con las flechas
       if (e.key === 'Escape') {
+        setConfirmarLimpiar(false)
         setBusqueda(''); setResultados([]); setSeleccionado(-1)
         setMostrarEspera(false)
         setMostrarFlete(false); setNuevoFlete({ descripcion: 'Flete foráneo', monto: '' })
@@ -545,6 +547,18 @@ useEffect(() => {
   useEffect(() => {
     if (mostrarCobro && !cliente && ((!pagoDividido && metodoPago === 'credito') || splitUsaCredito || usaSaldoAFavor)) setVerDatos(true)
   }, [mostrarCobro, cliente, pagoDividido, metodoPago, splitUsaCredito, usaSaldoAFavor])
+
+  // ── Limpiar carrito: con 2 o más renglones pide confirmación (se cancela solo a los 4 s)
+  const limpiarCarrito = () => {
+    setCarrito([]); setCotizacionRef(null); localStorage.removeItem('pos_carrito'); cantRefs.current = {}
+    setFilaCarrito(null); setConfirmarLimpiar(false); inputRef.current?.focus()
+  }
+  const pedirLimpiar = () => { if (carrito.length <= 1) limpiarCarrito(); else setConfirmarLimpiar(v => !v) }
+  useEffect(() => {
+    if (!confirmarLimpiar) return
+    const t = setTimeout(() => setConfirmarLimpiar(false), 4000)
+    return () => clearTimeout(t)
+  }, [confirmarLimpiar])
 
   // ── Ventana de cobro
   const abrirCobro = (conDatos = false) => {
@@ -697,7 +711,7 @@ useEffect(() => {
   }
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', height: 'calc(100vh - 120px)' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', height: 'calc(100vh - 28px)' }}>
 
       {/* Panel izquierdo */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', overflow: 'hidden', flex: 1, minHeight: 0 }}>
@@ -723,7 +737,7 @@ useEffect(() => {
         )}
 
         {/* Búsqueda */}
-        <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', padding: '1rem', position: 'relative' }}>
+        <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', padding: '8px 10px', position: 'relative' }}>
           <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             ref={inputRef}
@@ -902,7 +916,7 @@ useEffect(() => {
 
           {/* Resultados búsqueda */}
           {(resultados.length > 0 || buscando || busqueda.trim()) && (
-            <div style={{ position: 'absolute', top: '100%', left: '1rem', right: '1rem', background: 'white', border: '1px solid #e0e0e0', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.12)', zIndex: 100, marginTop: '4px' }}>
+            <div style={{ position: 'absolute', top: '100%', left: '10px', right: '10px', background: 'white', border: '1px solid #e0e0e0', borderRadius: '8px', boxShadow: '0 4px 12px rgba(0,0,0,0.12)', zIndex: 100, marginTop: '4px' }}>
               {buscando && <p style={{ padding: '1rem', color: '#888', margin: 0 }}>Buscando...</p>}
               {resultados.map((p, idx) => (
                 <div key={p.id}
@@ -936,15 +950,6 @@ useEffect(() => {
 
         {/* Carrito */}
         <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', flex: 1, overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
-          <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #e0e0e0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <h3 style={{ margin: 0, fontSize: '15px', color: '#1a1a2e' }}>Carrito ({carrito.length} productos)</h3>
-            {carrito.length > 0 && (
-              <button onClick={() => { setCarrito([]); setCotizacionRef(null); localStorage.removeItem('pos_carrito'); cantRefs.current = {}; setFilaCarrito(null); inputRef.current?.focus() }}
-                style={{ fontSize: '12px', color: '#e53e3e', background: 'none', border: 'none', cursor: 'pointer' }}>
-                Limpiar todo
-              </button>
-            )}
-          </div>
           {carrito.length === 0 ? (
             <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
               <p style={{ color: '#ccc', fontSize: '14px' }}>Busca un producto para agregar al carrito</p>
@@ -960,7 +965,19 @@ useEffect(() => {
                     <th style={{ ...th, textAlign: 'right', width: '100px' }}>Precio</th>
                     <th style={{ ...th, textAlign: 'center', width: '95px' }}>Desc%</th>
                     <th style={{ ...th, textAlign: 'right', width: '110px' }}>Subtotal</th>
-                    <th style={{ ...th, width: '40px' }}></th>
+                    <th style={{ ...th, width: '40px', padding: '4px', textAlign: 'center', position: 'relative' }}>
+                      <button onClick={pedirLimpiar} title="Limpiar todo el carrito" tabIndex={-1}
+                        style={{ border: 'none', background: confirmarLimpiar ? '#fee2e2' : 'transparent', borderRadius: '6px', cursor: 'pointer', fontSize: '16px', padding: '4px 6px' }}>🗑</button>
+                      {confirmarLimpiar && (
+                        <div style={{ position: 'absolute', top: '100%', right: 0, zIndex: 60, background: 'white', border: '1px solid #fca5a5', borderRadius: '10px', boxShadow: '0 6px 20px rgba(0,0,0,0.18)', padding: '10px 12px', width: '220px', textAlign: 'left' }}>
+                          <p style={{ margin: '0 0 8px', fontSize: '13px', fontWeight: '700', color: '#7f1d1d' }}>¿Borrar toda la venta?</p>
+                          <div style={{ display: 'flex', gap: '6px' }}>
+                            <button onClick={limpiarCarrito} style={{ flex: 1, padding: '7px', borderRadius: '6px', border: 'none', background: '#dc2626', color: 'white', fontWeight: '700', fontSize: '12px', cursor: 'pointer' }}>Sí, borrar</button>
+                            <button onClick={() => setConfirmarLimpiar(false)} style={{ flex: 1, padding: '7px', borderRadius: '6px', border: '1px solid #ddd', background: 'white', fontWeight: '600', fontSize: '12px', cursor: 'pointer' }}>No</button>
+                          </div>
+                        </div>
+                      )}
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
