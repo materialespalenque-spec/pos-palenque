@@ -158,7 +158,7 @@ export function generarTermicoHTML(d) {
   ${d.telefono ? `<div>Tel: ${esc(d.telefono)}</div>` : ''}
   ${d.esEnvio && d.direccion ? `<div>Entrega: ${esc(d.direccion)}</div>` : ''}
   <hr>
-  ${d.items.map(it => `<div class="item">
+  ${d.items.map(it => `<div class="item art">
     <div style="font-weight:600">${esc(it.nombre)}</div>
     <div class="fila mut"><span>${qty(it.cantidad)}${it.unidad ? ' ' + esc(it.unidad) : ''} x ${num2(it.precio)}</span><span style="font-weight:700">${num2(it.importe)}</span></div>
   </div>`).join('')}

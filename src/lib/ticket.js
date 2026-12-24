@@ -31,6 +31,8 @@ export const CSS_TERMICO = `
   .fila { display: flex; justify-content: space-between; gap: 8px }
   .item { margin-top: 6px; padding-bottom: 6px; border-bottom: 0 }
   .item:first-child { margin-top: 0 }
+  /* línea divisoria entre cada artículo (ticket de venta, cotización y renglones de los reportes de Clientes) */
+  .art + .art, .venta .item + .item { border-top: 2px dashed #000; margin-top: 0; padding-top: 6px }
   .logo { display: block; margin: 0 auto 3px; width: 62%; max-width: 46mm; height: auto; image-rendering: -webkit-optimize-contrast }
   table { width: 100%; border-collapse: collapse } th { border-bottom: 2px solid #000 !important }
   .mut { font-size: 12px }
@@ -134,7 +136,7 @@ export function generarTicketHTML(datos) {
     <hr>
     <div>
       ${items.map(it => `
-        <div class="item">
+        <div class="item art">
           <div style="font-weight:600">${it.nombre}</div>
           <div class="fila" style="color:#555;margin-top:2px">
             <span>${it.cantidad} x ${fmt2(it.precioUnitario)}</span>
@@ -164,19 +166,27 @@ export function generarTicketHTML(datos) {
   `)
 }
 
-/** Abre una ventana nueva, escribe el ticket y manda a imprimir. Nunca truena la pantalla si el navegador bloquea la ventana. */
+/**
+ * Imprime HTML en un iframe oculto de la misma página. A diferencia de window.open, el navegador NO lo
+ * bloquea como ventana emergente, así que la impresión automática al cerrar la venta sí funciona.
+ */
+export function imprimirHtmlOculto(html) {
+  const f = document.createElement('iframe')
+  f.setAttribute('aria-hidden', 'true')
+  f.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;opacity:0;pointer-events:none'
+  document.body.appendChild(f)
+  const d = f.contentDocument
+  d.open(); d.write(html); d.close()   // el HTML trae su propio script que imprime cuando el logo ya cargó
+  setTimeout(() => { try { f.remove() } catch { /* ya no existe */ } }, 120000)
+}
+
+/** Imprime el ticket de venta. Nunca truena la pantalla si algo falla. */
 export function imprimirTicket(datos, opciones = {}) {
   const { silencioso = false } = opciones
   try {
-    const w = window.open('', '_blank', 'width=400,height=600')
-    if (!w) {
-      if (!silencioso) alert('El navegador bloqueó la ventana de impresión. Permite las ventanas emergentes para este sitio e intenta de nuevo.')
-      return
-    }
-    w.document.write(generarTicketHTML(datos))   // ya trae el script que imprime cuando el logo cargó
-    w.document.close()
+    imprimirHtmlOculto(generarTicketHTML(datos))
   } catch (err) {
     console.error('Error al imprimir el ticket:', err)
-    if (!silencioso) alert('No se pudo abrir el ticket para imprimir. Intenta de nuevo.')
+    if (!silencioso) alert('No se pudo imprimir el ticket. Intenta de nuevo con el botón Reimprimir.')
   }
 }

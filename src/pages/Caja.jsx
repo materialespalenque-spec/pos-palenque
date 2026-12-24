@@ -60,14 +60,17 @@ export default function Caja() {
     setTimeout(() => setAvisoDesc(''), 3500)
   }
   const [totalEditable, setTotalEditable]     = useState(false)
-  const [metodoPago, setMetodoPago]           = useState(() => localStorage.getItem('pos_metodo_pago') || 'efectivo')
+  // Los datos de pago guardados solo se recuperan si hay una venta en curso (carrito guardado).
+  // Así una venta nueva SIEMPRE arranca limpia: efectivo, sin división y sin montos de la venta anterior.
+  const [hayVentaEnCurso] = useState(() => { try { return JSON.parse(localStorage.getItem('pos_carrito') || '[]').length > 0 } catch { return false } })
+  const [metodoPago, setMetodoPago]           = useState(() => (hayVentaEnCurso && localStorage.getItem('pos_metodo_pago')) || 'efectivo')
   useEffect(() => { if (!puedeCredito && metodoPago === 'credito') setMetodoPago('efectivo') }, [puedeCredito, metodoPago])
   const [pagoDividido, setPagoDividido]       = useState(() => {
-    try { return JSON.parse(localStorage.getItem('pos_pago_dividido') || 'false') } catch { return false }
+    try { return hayVentaEnCurso && JSON.parse(localStorage.getItem('pos_pago_dividido') || 'false') } catch { return false }
   })
   const [pagosSplit, setPagosSplit]           = useState(() => {
     try {
-      const g = localStorage.getItem('pos_pagos_split')
+      const g = hayVentaEnCurso && localStorage.getItem('pos_pagos_split')
       return g ? JSON.parse(g) : [{ id: 1, metodo: 'efectivo', monto: '' }]
     } catch { return [{ id: 1, metodo: 'efectivo', monto: '' }] }
   })
@@ -552,6 +555,7 @@ useEffect(() => {
       setDescuentoGlobal(0); setMontoPago('')
       setContacto(null); setBusqContacto(''); setCliente(null); setBusqCliente(''); setMetodoPago('efectivo')
       setPagoDividido(false); setPagosSplit([{ id: 1, metodo: 'efectivo', monto: '' }])
+      ;['pos_metodo_pago', 'pos_pago_dividido', 'pos_pagos_split'].forEach(k => localStorage.removeItem(k))
       setCreandoContacto(false)
       setMostrarFlete(false)
       setFilaCarrito(null)
@@ -564,6 +568,7 @@ useEffect(() => {
   }
 
   const nuevaVenta = () => {
+    setMetodoPago('efectivo'); setPagoDividido(false); setPagosSplit([{ id: 1, metodo: 'efectivo', monto: '' }]); setMontoPago('')
     setVentaExitosa(null)
     setTimeout(() => inputRef.current?.focus(), 100)
   }
@@ -1343,7 +1348,12 @@ function TicketVenta({ venta, onNueva }) {
     cambio: venta.cambio || 0,
   })
 
-  useEffect(() => { imprimirTicket(datosTicket(), { silencioso: true }) }, [])
+  const yaImprimio = useRef(false)
+  useEffect(() => {
+    if (yaImprimio.current) return
+    yaImprimio.current = true
+    imprimirTicket(datosTicket(), { silencioso: true })
+  }, [])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', minHeight: '60vh', gap: '0.75rem' }}>
