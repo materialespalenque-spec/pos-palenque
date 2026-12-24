@@ -12,6 +12,21 @@ const fmt = n => new Intl.NumberFormat('es-MX', {
   style: 'currency', currency: 'MXN'
 }).format(n || 0)
 
+// El costo se guarda sin IVA y los precios del carrito llevan IVA: para margen se compara costo × 1.16
+const IVA_COSTO = 1.16
+const fmtNum = n => (Number(n) || 0).toLocaleString('es-MX', { maximumFractionDigits: 2 })
+const fmtKg  = n => (Number(n) || 0).toLocaleString('es-MX', { maximumFractionDigits: 1 })
+const chip = (color, fondo) => ({ border: 'none', background: fondo, color, fontSize: '12px', fontWeight: '600', padding: '5px 10px', borderRadius: '999px', cursor: 'pointer' })
+const round2 = n => Math.round((Number(n) || 0) * 100) / 100
+const PAGOS_INICIALES = () => [{ id: 1, metodo: 'efectivo', valor: '' }, { id: 2, metodo: 'tarjeta', valor: '' }]
+const METODOS_MIXTO = [
+  { id: 'efectivo',      label: '💵 Efectivo' },
+  { id: 'tarjeta',       label: '💳 Tarjeta' },
+  { id: 'transferencia', label: '🏦 Transferencia' },
+  { id: 'credito',       label: '📋 Crédito' },
+  { id: 'saldo_a_favor', label: '💰 Saldo a favor' },
+]
+
 const METODOS_TICKET = {
   efectivo:      '💵 Efectivo',
   tarjeta:       '💳 Tarjeta',
@@ -71,8 +86,9 @@ export default function Caja() {
   const [pagosSplit, setPagosSplit]           = useState(() => {
     try {
       const g = hayVentaEnCurso && localStorage.getItem('pos_pagos_split')
-      return g ? JSON.parse(g) : [{ id: 1, metodo: 'efectivo', monto: '' }]
-    } catch { return [{ id: 1, metodo: 'efectivo', monto: '' }] }
+      const arr = g ? JSON.parse(g) : null
+      return Array.isArray(arr) && arr.length >= 2 && arr.every(x => 'valor' in x) ? arr : PAGOS_INICIALES()
+    } catch { return PAGOS_INICIALES() }
   })
   const [montoPago, setMontoPago]             = useState('')
   const [contacto, setContacto]               = useState(() => {
@@ -110,6 +126,9 @@ export default function Caja() {
   const [clientesResultados, setClientesResultados] = useState([])
   const [procesando, setProcesando]           = useState(false)
   const [ventaExitosa, setVentaExitosa]       = useState(null)
+  const [mostrarCobro, setMostrarCobro]       = useState(false)
+  const [verDatos, setVerDatos]               = useState(false)
+  const cobroRef = useRef(null)
   const [error, setError]                     = useState(null)
   const inputRef  = useRef(null)
   const cantRefs  = useRef({})
@@ -408,6 +427,17 @@ useEffect(() => {
   // Flechas: cuando no se está escribiendo en un campo, mueven la marca entre productos del carrito
   useEffect(() => {
     const onKeyDown = (e) => {
+      if (e.key === 'F12') {                       // F12 = cobrar (cierra la venta)
+        e.preventDefault()
+        if (!mostrarCobro) abrirCobro(false)
+        return
+      }
+      if (e.key === 'Escape' && mostrarCobro) {    // Esc con la ventana de cobro abierta: solo la cierra y regresa a la venta
+        e.preventDefault()
+        cerrarCobro()
+        return
+      }
+      if (mostrarCobro) return                     // con la ventana abierta no se mueve el carrito con las flechas
       if (e.key === 'Escape') {
         setBusqueda(''); setResultados([]); setSeleccionado(-1)
         setMostrarEspera(false)
@@ -436,7 +466,11 @@ useEffect(() => {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [carrito])
+  }, [carrito, mostrarCobro])
+
+  // Al abrir el cobro el foco queda en la ventana (para los atajos 1-5 y Enter)
+  useEffect(() => { if (mostrarCobro) setTimeout(() => cobroRef.current?.focus(), 80) }, [mostrarCobro])
+
 
   const handleKeyDown = (e) => {
     if (resultados.length === 0) return
@@ -460,19 +494,100 @@ useEffect(() => {
   const total         = subtotal
   const pesoTotal     = carrito.reduce((s, i) => s + (i.esServicio ? 0 : (i.peso || 0) * i.cantidad), 0)
   const cambio        = Math.max(0, Number(montoPago) - total)
-  const cubiertoSplit = Math.round(pagosSplit.reduce((s, p) => s + (Number(p.monto) || 0), 0) * 100) / 100
-  const faltaCubrir   = Math.round((total - cubiertoSplit) * 100) / 100
-  const splitUsaCredito = pagoDividido && pagosSplit.some(p => p.metodo === 'credito' && Number(p.monto) > 0)
+  const piezas        = carrito.reduce((s, i) => s + (Number(i.cantidad) || 0), 0)
+  // Margen total (costo sin IVA × 1.16 contra precios con IVA)
+  const costoTotal    = carrito.reduce((s, i) => s + (i.esServicio ? 0 : (i.costo / (i.factor || 1)) * IVA_COSTO * i.cantidad), 0)
+  const utilidadTotal = total - costoTotal
+  const margenTotal   = total > 0 ? utilidadTotal / total * 100 : 0
+
+  // ── Pago mixto: el renglón que se captura queda fijo y el ÚLTIMO renglón sin capturar se llena solo con lo que falta.
+  //    En efectivo el renglón es "lo que recibe"; si recibe de más, lo que sobra es cambio (no entra como ingreso).
+  const mixto = (() => {
+    const lineas = pagosSplit.map(p => ({ id: p.id, metodo: p.metodo, valor: p.valor ?? '' }))
+    const num = v => Math.max(0, Number(v) || 0)
+    const tipada = l => String(l.valor).trim() !== ''
+    const fijoNoEfectivo = lineas.filter(l => tipada(l) && l.metodo !== 'efectivo').reduce((s, l) => s + num(l.valor), 0)
+    const restante0 = round2(total - fijoNoEfectivo)
+    const ef = lineas.find(l => l.metodo === 'efectivo' && tipada(l))
+    const recibe = ef ? num(ef.valor) : 0
+    const efAplicado = ef ? Math.max(0, Math.min(recibe, restante0)) : 0
+    const sinTipar = lineas.filter(l => !tipada(l))
+    const ultima = sinTipar[sinTipar.length - 1]
+    const resto = round2(restante0 - efAplicado)
+    const calc = lineas.map(l => {
+      let monto = 0
+      if (tipada(l)) monto = l.metodo === 'efectivo' ? efAplicado : num(l.valor)
+      else if (ultima && l.id === ultima.id) monto = Math.max(0, resto)
+      return { ...l, monto: round2(monto), auto: !tipada(l) }
+    })
+    const cubierto = round2(calc.reduce((s, l) => s + l.monto, 0))
+    return { calc, cubierto, falta: round2(total - cubierto), cambio: (ef && restante0 >= 0) ? Math.max(0, round2(recibe - restante0)) : 0 }
+  })()
+  const lineasPago      = pagoDividido ? mixto.calc : [{ id: 1, metodo: metodoPago, monto: total }]
+  const faltaCubrir     = pagoDividido ? mixto.falta : 0
+  const cambioFinal     = pagoDividido ? mixto.cambio : cambio
+  const faltaEfectivo   = !pagoDividido && metodoPago === 'efectivo' && Number(montoPago) > 0 && Number(montoPago) + 0.009 < total
+  const splitUsaCredito = pagoDividido && mixto.calc.some(l => l.metodo === 'credito' && l.monto > 0)
   const excedeCredito = (pagoDividido ? splitUsaCredito : metodoPago === 'credito') && cliente && Number(cliente.credito_limite) > 0
     && (Number(cliente.saldo) + total) > Number(cliente.credito_limite)
 
-  const usaSaldoAFavor = pagoDividido
-    ? pagosSplit.some(p => p.metodo === 'saldo_a_favor' && Number(p.monto) > 0)
-    : metodoPago === 'saldo_a_favor'
-  const montoSaldoAFavorUsado = pagoDividido
-    ? pagosSplit.filter(p => p.metodo === 'saldo_a_favor').reduce((s, p) => s + (Number(p.monto) || 0), 0)
-    : (metodoPago === 'saldo_a_favor' ? total : 0)
+  const usaSaldoAFavor = lineasPago.some(l => l.metodo === 'saldo_a_favor' && l.monto > 0)
+  const montoSaldoAFavorUsado = lineasPago.filter(l => l.metodo === 'saldo_a_favor').reduce((s, l) => s + l.monto, 0)
   const excedeSaldoAFavor = usaSaldoAFavor && cliente && montoSaldoAFavorUsado > Number(cliente.saldo_a_favor || 0)
+
+  const bloqueado = carrito.length === 0 || procesando
+    || (!pagoDividido && metodoPago === 'credito' && !cliente)
+    || faltaEfectivo
+    || (pagoDividido && (Math.abs(faltaCubrir) > 0.009 || (splitUsaCredito && !cliente)))
+    || (usaSaldoAFavor && (!cliente || excedeSaldoAFavor))
+
+  // Crédito o saldo a favor sin cliente: abre solo la sección de cliente
+  useEffect(() => {
+    if (mostrarCobro && !cliente && ((!pagoDividido && metodoPago === 'credito') || splitUsaCredito || usaSaldoAFavor)) setVerDatos(true)
+  }, [mostrarCobro, cliente, pagoDividido, metodoPago, splitUsaCredito, usaSaldoAFavor])
+
+  // ── Ventana de cobro
+  const abrirCobro = (conDatos = false) => {
+    if (carrito.length === 0) return
+    document.activeElement?.blur?.()          // confirma la cantidad/precio que se esté editando
+    setTimeout(() => {
+      setError(null); setVerDatos(!!conDatos); setMostrarCobro(true)
+    }, 40)
+  }
+  const cerrarCobro = () => {
+    setMostrarCobro(false); setVerDatos(false); setError(null)
+    setMetodoPago('efectivo'); setPagoDividido(false); setPagosSplit(PAGOS_INICIALES()); setMontoPago('')
+    setTimeout(() => inputRef.current?.focus(), 60)
+  }
+  const elegirMetodo = (m) => { setPagoDividido(false); setMetodoPago(m); setError(null); cobroRef.current?.focus() }
+  const activarMixto = () => {
+    const ef = !pagoDividido && metodoPago === 'efectivo' && Number(montoPago) > 0 ? String(montoPago) : ''
+    setPagosSplit([{ id: 1, metodo: 'efectivo', valor: ef }, { id: 2, metodo: 'tarjeta', valor: '' }])
+    setPagoDividido(true); setError(null)
+    setTimeout(() => document.getElementById(ef ? 'mixto-1' : 'mixto-0')?.focus(), 60)
+  }
+  const agregarMetodoMixto = () => {
+    const libre = METODOS_MIXTO.find(m => !mixto.calc.some(l => l.metodo === m.id) && (m.id !== 'credito' || puedeCredito) && (m.id !== 'saldo_a_favor' || (cliente && Number(cliente.saldo_a_favor) > 0)))
+    if (!libre) return
+    setPagosSplit(prev => [...prev, { id: Date.now(), metodo: libre.id, valor: '' }])
+  }
+  const onKeyCobro = e => {
+    const tag = e.target.tagName
+    const enCampo = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
+    if (!enCampo && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === '1') { e.preventDefault(); elegirMetodo('efectivo') }
+      else if (e.key === '2') { e.preventDefault(); elegirMetodo('tarjeta') }
+      else if (e.key === '3') { e.preventDefault(); elegirMetodo('transferencia') }
+      else if (e.key === '4' && puedeCredito) { e.preventDefault(); elegirMetodo('credito') }
+      else if (e.key === '5') { e.preventDefault(); activarMixto() }
+      else if (e.key === '6' && cliente && Number(cliente.saldo_a_favor) > 0) { e.preventDefault(); elegirMetodo('saldo_a_favor') }
+    }
+    // Enter confirma solo desde la ventana o desde los campos de monto (no desde los buscadores de cliente/entrega)
+    if (e.key === 'Enter' && (e.target === e.currentTarget || e.target.dataset?.enterCobro)) {
+      e.preventDefault()
+      if (!bloqueado) procesarVenta()
+    }
+  }
 
   const procesarVenta = async () => {
     if (carrito.length === 0) return
@@ -487,6 +602,9 @@ useEffect(() => {
       }
     } else if (metodoPago === 'credito' && !cliente) {
       setError('Selecciona un cliente para ventas a crédito.')
+      return
+    } else if (faltaEfectivo) {
+      setError(`Faltan ${fmt(total - Number(montoPago))}: el efectivo recibido no cubre el total. Usa Pago mixto si paga con otro método.`)
       return
     }
     if (usaSaldoAFavor && !cliente) {
@@ -540,7 +658,7 @@ useEffect(() => {
       if (eItems) throw new Error(eItems.message)
 
       const pagosAGuardar = pagoDividido
-        ? pagosSplit.filter(p => Number(p.monto) > 0).map(p => ({ venta_id: venta.id, metodo: p.metodo, monto: Math.round(Number(p.monto) * 100) / 100 }))
+        ? mixto.calc.filter(p => p.monto > 0).map(p => ({ venta_id: venta.id, metodo: p.metodo, monto: Math.round(p.monto * 100) / 100 }))
         : [{ venta_id: venta.id, metodo: metodoPago, monto: Math.round(total * 100) / 100 }]
       const { error: ePago } = await supabase.from('pagos').insert(pagosAGuardar)
       if (ePago) throw new Error(ePago.message)
@@ -550,11 +668,12 @@ useEffect(() => {
         try { await marcarConvertida(cotizacionRef.id, venta.id) } catch { /* ignorar */ }
         setCotizacionRef(null)
       }
-      setVentaExitosa({ folio, total, cambio, contacto, cliente, pagos: pagosAGuardar, items: [...carrito], descItems, descuentoTotal, recargoTotal })
+      setVentaExitosa({ folio, total, cambio: cambioFinal, contacto, cliente, pagos: pagosAGuardar, items: [...carrito], descItems, descuentoTotal, recargoTotal })
       setCarrito([]); localStorage.removeItem('pos_carrito')
       setDescuentoGlobal(0); setMontoPago('')
       setContacto(null); setBusqContacto(''); setCliente(null); setBusqCliente(''); setMetodoPago('efectivo')
-      setPagoDividido(false); setPagosSplit([{ id: 1, metodo: 'efectivo', monto: '' }])
+      setPagoDividido(false); setPagosSplit(PAGOS_INICIALES())
+      setMostrarCobro(false); setVerDatos(false)
       ;['pos_metodo_pago', 'pos_pago_dividido', 'pos_pagos_split'].forEach(k => localStorage.removeItem(k))
       setCreandoContacto(false)
       setMostrarFlete(false)
@@ -568,7 +687,7 @@ useEffect(() => {
   }
 
   const nuevaVenta = () => {
-    setMetodoPago('efectivo'); setPagoDividido(false); setPagosSplit([{ id: 1, metodo: 'efectivo', monto: '' }]); setMontoPago('')
+    setMetodoPago('efectivo'); setPagoDividido(false); setPagosSplit(PAGOS_INICIALES()); setMontoPago('')
     setVentaExitosa(null)
     setTimeout(() => inputRef.current?.focus(), 100)
   }
@@ -578,10 +697,10 @@ useEffect(() => {
   }
 
   return (
-    <div style={{ display: 'grid', gridTemplateColumns: '1fr 360px', gap: '1rem', height: 'calc(100vh - 120px)' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', height: 'calc(100vh - 120px)' }}>
 
       {/* Panel izquierdo */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflow: 'hidden' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', overflow: 'hidden', flex: 1, minHeight: 0 }}>
 
         {/* Banner: el carrito viene de una cotización */}
         {cotizacionRef && (
@@ -605,46 +724,47 @@ useEffect(() => {
 
         {/* Búsqueda */}
         <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', padding: '1rem', position: 'relative' }}>
+          <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
           <input
             ref={inputRef}
             type="text"
-            placeholder="🔍 Buscar producto — ↑↓ navegar · Enter seleccionar · Esc cerrar"
+            placeholder="🔍 Buscar producto — ↑↓ navegar · Enter seleccionar · Esc limpiar"
             value={busqueda}
             onChange={e => { setBusqueda(e.target.value); setSeleccionado(-1); setMostrarEspera(false) }}
             onKeyDown={handleKeyDown}
-            style={{ width: '100%', padding: '10px 14px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '14px', boxSizing: 'border-box', outline: 'none' }}
+            style={{ flex: 1, minWidth: '220px', padding: '10px 14px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '14px', boxSizing: 'border-box', outline: 'none' }}
           />
-
           {/* Botones espera */}
-          <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
+          <>
             <button onClick={ponerEnEspera} disabled={carrito.length === 0} style={{
-              padding: '6px 14px', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
+              padding: '9px 11px', whiteSpace: 'nowrap', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
               background: carrito.length > 0 ? '#534AB7' : '#e0e0e0',
               color: carrito.length > 0 ? 'white' : '#aaa',
               border: 'none', cursor: carrito.length > 0 ? 'pointer' : 'not-allowed'
-            }}>⏸ Poner en espera</button>
+            }}>⏸ Espera</button>
             {enEspera.length > 0 && (
               <button onClick={() => setMostrarEspera(!mostrarEspera)} style={{
-                padding: '6px 14px', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
+                padding: '9px 11px', whiteSpace: 'nowrap', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
                 background: mostrarEspera ? '#1a1a2e' : '#1D9E75',
                 color: 'white', border: 'none', cursor: 'pointer'
-              }}>📋 En espera ({enEspera.length})</button>
+              }}>📋 Espera ({enEspera.length})</button>
             )}
             <button onClick={() => setMostrarCotiz(v => !v)} style={{
-              padding: '6px 14px', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
+              padding: '9px 11px', whiteSpace: 'nowrap', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
               background: mostrarCotiz ? '#1a1a2e' : '#f97316',
               color: 'white', border: 'none', cursor: 'pointer'
             }}>📄 Cotizaciones</button>
             <button onClick={() => setMostrarFlete(!mostrarFlete)} style={{
-              padding: '6px 14px', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
+              padding: '9px 11px', whiteSpace: 'nowrap', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
               background: mostrarFlete ? '#1a1a2e' : '#0C447C',
               color: 'white', border: 'none', cursor: 'pointer'
-            }}>🚚 + Flete/Servicio</button>
+            }}>🚚 Flete</button>
             {puedeCrear && <button onClick={abrirProductoNuevo} style={{
-              padding: '6px 14px', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
+              padding: '9px 11px', whiteSpace: 'nowrap', borderRadius: '6px', fontSize: '13px', fontWeight: '600',
               background: mostrarProdNuevo ? '#1a1a2e' : '#166534',
               color: 'white', border: 'none', cursor: 'pointer'
-            }}>➕ Producto nuevo</button>}
+            }}>➕ Nuevo</button>}
+          </>
           </div>
 
           {/* Alta rápida de producto fuera de catálogo */}
@@ -851,7 +971,7 @@ useEffect(() => {
                       <tr key={item.id}
                         onClick={() => setFilaCarrito(marcada ? null : item.id)}
                         style={{ borderTop: '1px solid #f0f0f0', cursor: 'pointer', ...(() => {
-                        const costoUnit   = item.costo / (item.factor || 1)
+                        const costoUnit   = (item.costo / (item.factor || 1)) * IVA_COSTO
                         const precioFinal = item.precio * (1 - item.descuento / 100)
                         const margen      = precioFinal > 0 ? (precioFinal - costoUnit) / precioFinal * 100 : 0
                       const margenStyle = !verCostos ? {} : margen < 0
@@ -866,6 +986,7 @@ useEffect(() => {
                           <p style={{ margin: 0, fontSize: '11px', color: '#888' }}>
                             {item.clave && <span style={{ color: '#534AB7', fontWeight: '600' }}>{item.clave}</span>}
                             {item.clave_alterna && item.clave_alterna !== item.clave && <span style={{ color: '#1D9E75', fontWeight: '600' }}> · {item.clave_alterna}</span>}
+                            {!item.esServicio && item.peso > 0 && <span style={{ color: '#666' }}> · ⚖ {fmtKg(item.peso * item.cantidad)} kg</span>}
                           </p>
                         </td>
                         <td style={{ ...td, textAlign: 'center' }}>
@@ -991,9 +1112,220 @@ useEffect(() => {
         </div>
       </div>
 
-      {/* Panel derecho */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', overflowY: 'auto' }}>
+      {/* Barra inferior: siempre visible */}
+      <div style={{ background: 'white', border: '1px solid #e0e0e0', borderRadius: '10px', padding: '10px 14px', display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap', flexShrink: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '13px', color: '#555', minWidth: '150px' }}>
+          <span><b>{carrito.length}</b> artículo{carrito.length === 1 ? '' : 's'} · <b>{fmtNum(piezas)}</b> pza{piezas === 1 ? '' : 's'}</span>
+          {pesoTotal > 0 && <span>⚖ Peso total: <b>{fmtKg(pesoTotal)} kg</b></span>}
+          {verCostos && carrito.length > 0 && (
+            <span style={{ color: margenTotal < 0 ? '#e53e3e' : margenTotal < 10 ? '#BA7517' : '#166534' }}>Margen: <b>{margenTotal.toFixed(1)}%</b> · {fmt(utilidadTotal)}</span>
+          )}
+        </div>
+        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+          {contacto && <button onClick={() => abrirCobro(true)} style={chip('#534AB7', '#f1effd')}>📦 {contacto.nombre}</button>}
+          {cliente && <button onClick={() => abrirCobro(true)} style={chip('#0C447C', '#e8f1fb')}>🧾 {cliente.nombre}</button>}
+        </div>
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: '#888' }} title="Aplica el mismo % a TODOS los productos del carrito — sobreescribe los descuentos/recargos individuales">
+            Desc. global %
+            <input type="number" min="0" max={MAXD} step="1" value={descuentoGlobal} disabled={MAXD === 0}
+              onChange={e => {
+                let val = parseFloat(e.target.value) || 0
+                if (val > MAXD) { topeDesc(); val = MAXD }
+                setDescuentoGlobal(val)
+                setCarrito(prev => prev.map(i => ({ ...i, descuento: val })))
+              }}
+              onFocus={e => e.target.select()}
+              onWheel={e => e.target.blur()}
+              onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); e.target.blur() } }}
+              style={{ width: '56px', padding: '4px 6px', borderRadius: '6px', border: '1px solid #ddd', textAlign: 'center', fontSize: '13px' }} />
+          </label>
+          {avisoDesc && <span style={{ fontSize: '12px', fontWeight: '700', color: '#b91c1c', background: '#fdecec', padding: '4px 8px', borderRadius: '6px' }}>{avisoDesc}</span>}
+          {descuentoTotal > 0 && <span style={{ fontSize: '13px', color: '#e53e3e' }}>Desc. -{fmt(descuentoTotal)}</span>}
+          {recargoTotal > 0 && <span style={{ fontSize: '13px', color: '#0C447C' }}>Recargo +{fmt(recargoTotal)}</span>}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <span style={{ fontSize: '14px', fontWeight: '700', color: '#555' }}>Total</span>
+            <input
+              ref={totalRef}
+              type="text"
+              defaultValue={total.toFixed(2)}
+              readOnly={!totalEditable}
+              onDoubleClick={() => { setTotalEditable(true); setTimeout(() => totalRef.current?.select(), 50) }}
+              onBlur={e => {
+                setTotalEditable(false)
+                const val = parseFloat(e.target.value.replace(/[$,]/g, ''))
+                if (!isNaN(val) && val > 0 && Math.abs(val - total) > 0.005 && subtotalBruto > 0) {
+                  const pedido = Math.max(0, (1 - val / subtotalBruto) * 100)
+                  if (pedido > MAXD) topeDesc()
+                  const pct = Math.round(Math.min(MAXD, pedido) * 10000) / 10000
+                  setDescuentoGlobal(pct)
+                  setCarrito(prev => prev.map(i => ({ ...i, descuento: pct })))
+                  e.target.value = (pedido > MAXD ? subtotalBruto * (1 - pct / 100) : val).toFixed(2)
+                } else {
+                  e.target.value = total.toFixed(2)
+                }
+              }}
+              onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur() } }}
+              onFocus={e => e.target.select()}
+              title="Doble clic para editar el total (se convierte en descuento)"
+              style={{
+                width: '150px', padding: '4px 8px', borderRadius: '6px',
+                border: `2px solid ${totalEditable ? '#f97316' : '#e0e0e0'}`,
+                textAlign: 'right', fontSize: '22px', fontWeight: '700',
+                color: '#f97316', outline: 'none',
+                cursor: totalEditable ? 'text' : 'pointer',
+                background: totalEditable ? 'white' : '#fafafa',
+              }}
+            />
+          </div>
+          <button onClick={() => abrirCobro(false)} disabled={carrito.length === 0} style={{
+            padding: '12px 22px', borderRadius: '10px', fontSize: '17px', fontWeight: '700', border: 'none',
+            background: carrito.length > 0 ? '#f97316' : '#e0e0e0', color: carrito.length > 0 ? 'white' : '#aaa',
+            cursor: carrito.length > 0 ? 'pointer' : 'not-allowed',
+          }}>💰 Cobrar (F12)</button>
+        </div>
+      </div>
 
+      {/* Ventana de cobro (F12) */}
+      {mostrarCobro && (
+        <div onMouseDown={e => { if (e.target === e.currentTarget) cerrarCobro() }}
+          style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+          <div ref={cobroRef} tabIndex={-1} onKeyDown={onKeyCobro}
+            style={{ background: 'white', borderRadius: '14px', width: 'min(660px, 100%)', maxHeight: '94vh', overflowY: 'auto', outline: 'none', padding: '1.25rem', boxShadow: '0 20px 60px rgba(0,0,0,0.35)' }}>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+              <h3 style={{ margin: 0, fontSize: '18px', color: '#1a1a2e' }}>Cobrar venta</h3>
+              <button onClick={cerrarCobro} tabIndex={-1} title="Volver a la venta (Esc)"
+                style={{ border: 'none', background: '#f3f4f6', borderRadius: '8px', padding: '6px 12px', cursor: 'pointer', fontSize: '13px', color: '#555' }}>✕ Esc</button>
+            </div>
+
+            {/* Resumen */}
+            <div style={{ background: '#fafafa', border: '1px solid #eee', borderRadius: '10px', padding: '10px 14px', marginBottom: '12px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#666' }}>
+                <span>{carrito.length} artículo{carrito.length === 1 ? '' : 's'} · {fmtNum(piezas)} pza{piezas === 1 ? '' : 's'}{pesoTotal > 0 ? ` · ⚖ ${fmtKg(pesoTotal)} kg` : ''}</span>
+                <span>Subtotal {fmt(subtotalBruto)}</span>
+              </div>
+              {descuentoTotal > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#e53e3e' }}><span>Descuento</span><span>-{fmt(descuentoTotal)}</span></div>}
+              {recargoTotal > 0 && <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#0C447C' }}><span>Recargo (foránea/flete)</span><span>+{fmt(recargoTotal)}</span></div>}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginTop: '4px' }}>
+                <span style={{ fontSize: '15px', fontWeight: '700' }}>TOTAL</span>
+                <span style={{ fontSize: '30px', fontWeight: '800', color: '#f97316' }}>{fmt(total)}</span>
+              </div>
+            </div>
+
+            {/* Métodos de pago */}
+            <p style={{ margin: '0 0 6px', fontSize: '12px', color: '#888', fontWeight: '600' }}>MÉTODO DE PAGO <span style={{ fontWeight: 400 }}>— teclas 1 a 5</span></p>
+            <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
+              {[
+                { id: 'efectivo',      label: '1 · 💵 Efectivo' },
+                { id: 'tarjeta',       label: '2 · 💳 Tarjeta' },
+                { id: 'transferencia', label: '3 · 🏦 Transf.' },
+                ...(puedeCredito ? [{ id: 'credito', label: '4 · 📋 Crédito' }] : []),
+                { id: 'mixto',         label: '5 · 🔀 Mixto' },
+                ...(cliente && Number(cliente.saldo_a_favor) > 0 ? [{ id: 'saldo_a_favor', label: '6 · 💰 Saldo a favor' }] : []),
+              ].map(m => {
+                const activo = m.id === 'mixto' ? pagoDividido : (!pagoDividido && metodoPago === m.id)
+                return (
+                  <button key={m.id} tabIndex={-1} onClick={() => m.id === 'mixto' ? activarMixto() : elegirMetodo(m.id)} style={{
+                    flex: '1 1 auto', padding: '10px 8px', borderRadius: '8px', fontSize: '13px', fontWeight: '700',
+                    background: activo ? '#1a1a2e' : 'white', color: activo ? 'white' : '#444',
+                    border: activo ? '1px solid #1a1a2e' : '1px solid #ddd', cursor: 'pointer', whiteSpace: 'nowrap',
+                  }}>{m.label}</button>
+                )
+              })}
+            </div>
+
+            {/* Un solo método */}
+            {!pagoDividido && metodoPago === 'efectivo' && (
+              <div style={{ marginBottom: '10px' }}>
+                <label style={{ fontSize: '12px', color: '#888', fontWeight: '600' }}>RECIBE <span style={{ fontWeight: 400 }}>(Tab para capturar · vacío = monto exacto)</span></label>
+                <input type="number" data-enter-cobro="1" placeholder={`Exacto ${total.toFixed(2)}`} value={montoPago}
+                  onChange={e => setMontoPago(e.target.value)} onFocus={e => e.target.select()} onWheel={e => e.target.blur()}
+                  style={{ width: '100%', padding: '12px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '20px', textAlign: 'right', boxSizing: 'border-box', marginTop: '4px' }} />
+                {cambio > 0 && (
+                  <div style={{ background: '#f0fdf4', borderRadius: '8px', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', marginTop: '8px' }}>
+                    <span style={{ fontSize: '15px', color: '#1D9E75', fontWeight: '700' }}>Cambio</span>
+                    <span style={{ fontSize: '26px', color: '#1D9E75', fontWeight: '800' }}>{fmt(cambio)}</span>
+                  </div>
+                )}
+                {faltaEfectivo && (
+                  <div style={{ background: '#fef2f2', borderRadius: '8px', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
+                    <span style={{ fontSize: '15px', color: '#b91c1c', fontWeight: '700' }}>Falta {fmt(total - Number(montoPago))}</span>
+                    <button onClick={activarMixto} style={{ padding: '8px 12px', borderRadius: '8px', border: 'none', background: '#534AB7', color: 'white', fontWeight: '700', fontSize: '13px', cursor: 'pointer' }}>¿Pago mixto?</button>
+                  </div>
+                )}
+              </div>
+            )}
+            {!pagoDividido && metodoPago !== 'efectivo' && (
+              <p style={{ margin: '0 0 10px', fontSize: '14px', color: '#444' }}>
+                Se cobra <b>{fmt(total)}</b> con <b>{(METODOS_TICKET[metodoPago] || metodoPago).replace(/^\S+\s/, '')}</b>.
+                {metodoPago === 'saldo_a_favor' && cliente && (
+                  <span style={{ color: Number(total) > Number(cliente.saldo_a_favor) ? '#e53e3e' : '#1D9E75' }}>
+                    {' '}Disponible: {fmt(cliente.saldo_a_favor)}{Number(total) > Number(cliente.saldo_a_favor) && ' ⚠️ El total excede el saldo disponible'}
+                  </span>
+                )}
+                {metodoPago === 'credito' && !cliente && <span style={{ color: '#e53e3e' }}> Falta elegir el cliente (abajo).</span>}
+              </p>
+            )}
+
+            {/* Pago mixto */}
+            {pagoDividido && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '10px' }}>
+                {mixto.calc.map((l, idx) => {
+                  const usados = mixto.calc.filter(x => x.id !== l.id).map(x => x.metodo)
+                  const opciones = METODOS_MIXTO.filter(m => m.id === l.metodo || !usados.includes(m.id))
+                  return (
+                    <div key={l.id} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <select value={l.metodo} onChange={e => setPagosSplit(prev => prev.map(x => x.id === l.id ? { ...x, metodo: e.target.value } : x))}
+                        style={{ padding: '10px 8px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '14px', fontWeight: '600', flex: '0 0 150px' }}>
+                        {opciones.map(m => <option key={m.id} value={m.id}>{m.label}</option>)}
+                      </select>
+                      <input id={`mixto-${idx}`} type="number" data-enter-cobro="1" value={l.valor}
+                        placeholder={l.metodo === 'efectivo' ? 'Recibe' : 'Monto'}
+                        onChange={e => setPagosSplit(prev => prev.map(x => x.id === l.id ? { ...x, valor: e.target.value } : x))}
+                        onFocus={e => e.target.select()} onWheel={e => e.target.blur()}
+                        style={{ flex: 1, padding: '10px', borderRadius: '8px', border: l.auto ? '1px dashed #bbb' : '2px solid #534AB7', fontSize: '18px', textAlign: 'right', minWidth: 0 }} />
+                      <div style={{ flex: '0 0 130px', textAlign: 'right', fontSize: '13px', color: l.auto ? '#888' : '#333' }}>
+                        {l.auto ? (l.monto > 0 ? <>auto <b style={{ color: '#1a1a2e', fontSize: '16px' }}>{fmt(l.monto)}</b></> : '—')
+                               : (l.metodo === 'efectivo' ? <>aplica <b style={{ color: '#1a1a2e', fontSize: '16px' }}>{fmt(l.monto)}</b></> : '')}
+                      </div>
+                      {mixto.calc.length > 2 && (
+                        <button tabIndex={-1} onClick={() => setPagosSplit(prev => prev.filter(x => x.id !== l.id))}
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#e53e3e', fontSize: '18px' }}>✕</button>
+                      )}
+                    </div>
+                  )
+                })}
+                {METODOS_MIXTO.some(m => !mixto.calc.some(l => l.metodo === m.id)) && (
+                  <button tabIndex={-1} onClick={agregarMetodoMixto}
+                    style={{ padding: '7px', borderRadius: '8px', border: '1px dashed #ccc', background: 'white', color: '#777', fontSize: '13px', cursor: 'pointer' }}>+ otro método</button>
+                )}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 14px', borderRadius: '8px',
+                  background: Math.abs(faltaCubrir) <= 0.009 ? '#f0fdf4' : '#fef3c7' }}>
+                  <span style={{ fontSize: '14px', fontWeight: '700', color: Math.abs(faltaCubrir) <= 0.009 ? '#1D9E75' : '#BA7517' }}>
+                    {Math.abs(faltaCubrir) <= 0.009 ? '✓ Cubierto completo' : faltaCubrir > 0 ? 'Falta cubrir' : 'Sobran'}
+                  </span>
+                  {Math.abs(faltaCubrir) > 0.009 && <span style={{ fontSize: '18px', fontWeight: '800', color: '#BA7517' }}>{fmt(Math.abs(faltaCubrir))}</span>}
+                </div>
+                {mixto.cambio > 0 && Math.abs(faltaCubrir) <= 0.009 && (
+                  <div style={{ background: '#f0fdf4', borderRadius: '8px', padding: '10px 14px', display: 'flex', justifyContent: 'space-between' }}>
+                    <span style={{ fontSize: '15px', color: '#1D9E75', fontWeight: '700' }}>Cambio</span>
+                    <span style={{ fontSize: '26px', color: '#1D9E75', fontWeight: '800' }}>{fmt(mixto.cambio)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Datos de envío y cliente */}
+            <button tabIndex={-1} onClick={() => setVerDatos(v => !v)} style={{
+              width: '100%', padding: '10px 12px', borderRadius: '8px', border: '1px solid #ddd', background: verDatos ? '#f3f4f6' : 'white',
+              fontSize: '13px', fontWeight: '700', color: '#444', cursor: 'pointer', textAlign: 'left', marginBottom: '8px',
+            }}>
+              📦 Datos de envío y cliente {verDatos ? '▲' : '▼'}
+              {(contacto || cliente) && <span style={{ fontWeight: 500, color: '#534AB7' }}> · {[contacto && `Entrega: ${contacto.nombre}`, cliente && `Cliente: ${cliente.nombre}`].filter(Boolean).join(' · ')}</span>}
+            </button>
+            {verDatos && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '10px' }}>
         {/* Contacto entrega */}
         <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', padding: '1rem' }}>
           <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#888', fontWeight: '600' }}>ENTREGA (OPCIONAL)</p>
@@ -1117,213 +1449,31 @@ useEffect(() => {
                   ))}
                 </div>
               )}
-              {metodoPago === 'credito' && (
+              {(pagoDividido ? splitUsaCredito : metodoPago === 'credito') && (
                 <p style={{ margin: '6px 0 0', fontSize: '12px', color: '#e53e3e' }}>Requerido para ventas a crédito.</p>
               )}
             </div>
           )}
         </div>
+              </div>
+            )}
 
-        {/* Resumen */}
-        <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', padding: '1rem' }}>
-          <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#888', fontWeight: '600' }}>RESUMEN</p>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px' }}>
-              <span style={{ color: '#888' }}>Subtotal</span>
-              <span>{fmt(subtotalBruto)}</span>
-            </div>
-            {pesoTotal > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px' }}>
-                <span style={{ color: '#888' }}>⚖ Peso total</span>
-                <span>{pesoTotal.toLocaleString('es-MX', { maximumFractionDigits: 1 })} kg</span>
-              </div>
+            {error && (
+              <p style={{ color: '#e53e3e', fontSize: '13px', margin: '0 0 10px', padding: '8px 12px', background: '#fef2f2', borderRadius: '8px' }}>{error}</p>
             )}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '13px' }}>
-              <span style={{ color: '#888' }}>Descuento global %</span>
-              <input type="number" min="0" max={MAXD} step="1" value={descuentoGlobal} disabled={MAXD === 0}
-                onChange={e => {
-                  let val = parseFloat(e.target.value) || 0
-                  if (val > MAXD) { topeDesc(); val = MAXD }
-                  setDescuentoGlobal(val)
-                  setCarrito(prev => prev.map(i => ({ ...i, descuento: val })))
-                }}
-                onFocus={e => e.target.select()}
-                onWheel={e => e.target.blur()}
-                onKeyDown={e => { if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); e.target.blur() } }}
-                title="Aplica el mismo % a TODOS los productos del carrito — sobreescribe los descuentos/recargos individuales"
-                style={{ width: '60px', padding: '4px 6px', borderRadius: '6px', border: '1px solid #ddd', textAlign: 'center', fontSize: '13px' }}
-              />
-            </div>
-            {avisoDesc && <div style={{ fontSize: '12px', fontWeight: '700', color: '#b91c1c', background: '#fdecec', padding: '5px 8px', borderRadius: '6px' }}>{avisoDesc}</div>}
-            {descuentoTotal > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#e53e3e' }}>
-                <span>Descuento</span>
-                <span>-{fmt(descuentoTotal)}</span>
-              </div>
-            )}
-            {recargoTotal > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '13px', color: '#0C447C' }}>
-                <span>Recargo (foránea/flete)</span>
-                <span>+{fmt(recargoTotal)}</span>
-              </div>
-            )}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '20px', fontWeight: '700', borderTop: '2px solid #e0e0e0', paddingTop: '8px', marginTop: '4px' }}>
-              <span>Total</span>
-              <input
-                ref={totalRef}
-                type="text"
-                defaultValue={total.toFixed(2)}
-                readOnly={!totalEditable}
-                onDoubleClick={() => { setTotalEditable(true); setTimeout(() => totalRef.current?.select(), 50) }}
-                onBlur={e => {
-                  setTotalEditable(false)
-                  const val = parseFloat(e.target.value.replace(/[$,]/g, ''))
-                  if (!isNaN(val) && val > 0 && Math.abs(val - total) > 0.005 && subtotalBruto > 0) {
-                    const pedido = Math.max(0, (1 - val / subtotalBruto) * 100)
-                    if (pedido > MAXD) topeDesc()
-                    const pct = Math.round(Math.min(MAXD, pedido) * 10000) / 10000
-                    setDescuentoGlobal(pct)
-                    setCarrito(prev => prev.map(i => ({ ...i, descuento: pct })))
-                    e.target.value = (pedido > MAXD ? subtotalBruto * (1 - pct / 100) : val).toFixed(2)
-                  } else {
-                    e.target.value = total.toFixed(2)
-                  }
-                }}
-                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.target.blur() } }}
-                onFocus={e => e.target.select()}
-                title="Doble clic para editar"
-                style={{
-                  width: '130px', padding: '4px 8px', borderRadius: '6px',
-                  border: `2px solid ${totalEditable ? '#f97316' : '#e0e0e0'}`,
-                  textAlign: 'right', fontSize: '20px', fontWeight: '700',
-                  color: '#f97316', outline: 'none',
-                  cursor: totalEditable ? 'text' : 'pointer',
-                  background: totalEditable ? 'white' : '#fafafa',
-                }}
-              />
+
+            <div style={{ display: 'flex', gap: '10px' }}>
+              <button onClick={cerrarCobro} tabIndex={-1} style={{ padding: '14px 18px', borderRadius: '10px', border: '1px solid #ddd', background: 'white', fontSize: '14px', fontWeight: '600', color: '#555', cursor: 'pointer' }}>Volver (Esc)</button>
+              <button onClick={procesarVenta} disabled={bloqueado} style={{
+                flex: 1, padding: '14px', borderRadius: '10px', fontSize: '18px', fontWeight: '800', border: 'none',
+                background: !bloqueado ? '#f97316' : '#e0e0e0', color: !bloqueado ? 'white' : '#aaa',
+                cursor: !bloqueado ? 'pointer' : 'not-allowed',
+              }}>{procesando ? '⏳ Procesando...' : `✓ Confirmar venta ${fmt(total)} (Enter)`}</button>
             </div>
           </div>
         </div>
+      )}
 
-        {/* Método de pago */}
-        <div style={{ background: 'white', borderRadius: '10px', border: '1px solid #e0e0e0', padding: '1rem' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-            <p style={{ margin: 0, fontSize: '12px', color: '#888', fontWeight: '600' }}>MÉTODO DE PAGO</p>
-            <button onClick={() => {
-              const div = !pagoDividido
-              setPagoDividido(div)
-              if (div) setPagosSplit([{ id: 1, metodo: 'efectivo', monto: total.toFixed(2) }])
-              setError(null)
-            }} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '11px', color: '#534AB7', fontWeight: '600', textDecoration: 'underline' }}>
-              {pagoDividido ? '✕ Cancelar división' : '💳 Dividir en varios métodos'}
-            </button>
-          </div>
-
-          {!pagoDividido && (
-            <>
-              <div style={{ display: 'flex', gap: '6px', marginBottom: '10px', flexWrap: 'wrap' }}>
-                {[
-                  { id: 'efectivo',      label: '💵 Efectivo' },
-                  { id: 'tarjeta',       label: '💳 Tarjeta' },
-                  { id: 'transferencia', label: '🏦 Transf.' },
-                  ...(puedeCredito ? [{ id: 'credito',       label: '📋 Crédito' }] : []),
-                  ...(cliente && Number(cliente.saldo_a_favor) > 0 ? [{ id: 'saldo_a_favor', label: '💰 Saldo a favor' }] : []),
-                ].map(m => (
-                  <button key={m.id} onClick={() => setMetodoPago(m.id)} style={{
-                    flex: 1, padding: '8px 6px', borderRadius: '8px', fontSize: '12px', fontWeight: '600',
-                    background: metodoPago === m.id ? '#1a1a2e' : 'white',
-                    color: metodoPago === m.id ? 'white' : '#555',
-                    border: '1px solid #ddd', cursor: 'pointer'
-                  }}>{m.label}</button>
-                ))}
-              </div>
-              {metodoPago === 'saldo_a_favor' && cliente && (
-                <p style={{ margin: '0 0 10px', fontSize: '12px', color: Number(total) > Number(cliente.saldo_a_favor) ? '#e53e3e' : '#1D9E75' }}>
-                  Disponible: {fmt(cliente.saldo_a_favor)}
-                  {Number(total) > Number(cliente.saldo_a_favor) && ' ⚠️ El total de la venta excede el saldo disponible'}
-                </p>
-              )}
-              {metodoPago === 'efectivo' && (
-                <div>
-                  <input type="number" placeholder="Monto recibido" value={montoPago}
-                    onChange={e => setMontoPago(e.target.value)}
-                    onFocus={e => e.target.select()}
-                    onWheel={e => e.target.blur()}
-                    onKeyDown={e => { if (e.key === 'Enter') procesarVenta() }}
-                    style={{ width: '100%', padding: '10px', borderRadius: '8px', border: '1px solid #ddd', fontSize: '16px', textAlign: 'right', boxSizing: 'border-box', marginBottom: '8px' }}
-                  />
-                  {cambio > 0 && (
-                    <div style={{ background: '#f0fdf4', borderRadius: '8px', padding: '10px', display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ fontSize: '14px', color: '#1D9E75', fontWeight: '600' }}>Cambio</span>
-                      <span style={{ fontSize: '18px', color: '#1D9E75', fontWeight: '700' }}>{fmt(cambio)}</span>
-                    </div>
-                  )}
-                </div>
-              )}
-            </>
-          )}
-
-          {pagoDividido && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              {pagosSplit.map((p, idx) => (
-                <div key={p.id} style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                  <select value={p.metodo} onChange={e => setPagosSplit(prev => prev.map(x => x.id === p.id ? { ...x, metodo: e.target.value } : x))}
-                    style={{ padding: '8px 6px', borderRadius: '6px', border: '1px solid #ddd', fontSize: '12px', flex: '0 0 108px' }}>
-                    <option value="efectivo">💵 Efectivo</option>
-                    <option value="tarjeta">💳 Tarjeta</option>
-                    <option value="transferencia">🏦 Transf.</option>
-                    {puedeCredito && <option value="credito">📋 Crédito</option>}
-                    {cliente && Number(cliente.saldo_a_favor) > 0 && <option value="saldo_a_favor">💰 Saldo a favor</option>}
-                  </select>
-                  <input type="number" placeholder="Monto" value={p.monto}
-                    onChange={e => setPagosSplit(prev => prev.map(x => x.id === p.id ? { ...x, monto: e.target.value } : x))}
-                    onFocus={e => e.target.select()} onWheel={e => e.target.blur()}
-                    style={{ flex: 1, padding: '8px 10px', borderRadius: '6px', border: '1px solid #ddd', fontSize: '14px', textAlign: 'right' }} />
-                  {pagosSplit.length > 1 && (
-                    <button onClick={() => setPagosSplit(prev => prev.filter(x => x.id !== p.id))}
-                      style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#e53e3e', fontSize: '16px', flexShrink: 0 }}>✕</button>
-                  )}
-                </div>
-              ))}
-              <button onClick={() => setPagosSplit(prev => [...prev, { id: Date.now(), metodo: 'tarjeta', monto: faltaCubrir > 0 ? faltaCubrir.toFixed(2) : '' }])}
-                style={{ padding: '6px', borderRadius: '6px', border: '1px dashed #ccc', background: 'white', color: '#888', fontSize: '12px', cursor: 'pointer' }}>+ Agregar método</button>
-
-              <div style={{
-                display: 'flex', justifyContent: 'space-between', padding: '8px 10px', borderRadius: '6px',
-                background: Math.abs(faltaCubrir) <= 0.009 ? '#f0fdf4' : '#fef3c7',
-              }}>
-                <span style={{ fontSize: '13px', fontWeight: '600', color: Math.abs(faltaCubrir) <= 0.009 ? '#1D9E75' : '#BA7517' }}>
-                  {Math.abs(faltaCubrir) <= 0.009 ? '✓ Cubierto completo' : faltaCubrir > 0 ? 'Falta cubrir' : 'Sobran'}
-                </span>
-                {Math.abs(faltaCubrir) > 0.009 && <span style={{ fontSize: '13px', fontWeight: '700', color: '#BA7517' }}>{fmt(Math.abs(faltaCubrir))}</span>}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {error && (
-          <p style={{ color: '#e53e3e', fontSize: '13px', margin: 0, padding: '8px 12px', background: '#fef2f2', borderRadius: '8px' }}>
-            {error}
-          </p>
-        )}
-
-        {(() => {
-          const bloqueado = carrito.length === 0 || procesando
-            || (!pagoDividido && metodoPago === 'credito' && !cliente)
-            || (pagoDividido && (Math.abs(faltaCubrir) > 0.009 || (splitUsaCredito && !cliente)))
-            || (usaSaldoAFavor && (!cliente || excedeSaldoAFavor))
-          return (
-            <button onClick={procesarVenta} disabled={bloqueado} style={{
-              padding: '16px', borderRadius: '10px', fontSize: '18px', fontWeight: '700',
-              background: !bloqueado ? '#f97316' : '#e0e0e0',
-              color: !bloqueado ? 'white' : '#aaa',
-              border: 'none', cursor: carrito.length > 0 && !procesando ? 'pointer' : 'not-allowed',
-            }}>
-          {procesando ? '⏳ Procesando...' : `💰 Cobrar ${fmt(total)}`}
-        </button>
-          )
-        })()}
-      </div>
     </div>
   )
 }
