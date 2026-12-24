@@ -110,6 +110,9 @@ export default function Layout({ sesion, pagina, setPagina, children }) {
 
       {/* Contenido principal */}
       <main style={{ flex: 1, background: '#f5f5f5', overflow: 'auto', minWidth: 0 }}>
+        {/* Franja de color arriba en Caja: marca dónde empieza la ventana del POS (no ocupa espacio, queda fija al desplazar) */}
+        {pagina === 'caja' && <div style={{ position: 'sticky', top: 0, height: '4px', marginBottom: '-4px', background: '#f97316', zIndex: 20 }} />}
+
         {/* Encabezado y menú desplegable: en Caja se ocultan para dar espacio (el nombre y la sucursal están en el panel lateral) */}
         {pagina !== 'caja' && (<>
         <div style={{
